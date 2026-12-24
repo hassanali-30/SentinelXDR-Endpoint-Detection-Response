@@ -94,3 +94,19 @@ def test_phishing_triage_accepts_same_mailbox_with_display_names(tmp_path):
     )
     result = PhishingTriage().analyze(path)
     assert "reply_to_mismatch" not in result["reasons"]
+
+
+def test_fim_does_not_follow_symlinks_outside_root(tmp_path):
+    root = tmp_path / "monitored"
+    root.mkdir()
+    outside = tmp_path / "outside-secret.txt"
+    outside.write_text("not part of the monitored tree", encoding="utf-8")
+    link = root / "external.txt"
+    try:
+        link.symlink_to(outside)
+    except (OSError, NotImplementedError):
+        import pytest
+        pytest.skip("Symlink creation is not permitted on this platform")
+
+    snapshot = FileIntegrityMonitor().snapshot(root)
+    assert "external.txt" not in snapshot
