@@ -46,7 +46,8 @@ class FileIntegrityMonitor:
         result = {}
         for path in sorted(root.rglob("*")):
             if len(result) >= max_files: break
-            if path.is_file() and not any(part in {".git", ".venv", "__pycache__"} for part in path.parts):
+            # Do not hash symlink targets: they may point outside the monitored root.
+            if not path.is_symlink() and path.is_file() and not any(part in {".git", ".venv", "__pycache__"} for part in path.parts):
                 try: result[str(path.relative_to(root))] = sha256_bytes(path.read_bytes())
                 except OSError: continue
         return result
