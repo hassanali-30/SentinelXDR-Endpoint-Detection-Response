@@ -2,6 +2,7 @@
 """SentinelXDR: defensive endpoint telemetry, detection, triage, response and cases."""
 from __future__ import annotations
 import argparse, hashlib, json, math, os, re, sqlite3, sys
+from collections import Counter
 from fnmatch import fnmatchcase
 from dataclasses import dataclass, asdict
 from email import policy
@@ -22,8 +23,9 @@ def sha256_bytes(data: bytes) -> str:
 
 def entropy(data: bytes) -> float:
     if not data: return 0.0
-    counts = [data.count(bytes([i])) for i in range(256)]
-    return -sum((n / len(data)) * math.log2(n / len(data)) for n in counts if n)
+    counts = Counter(data).values()
+    length = len(data)
+    return -sum((n / length) * math.log2(n / length) for n in counts)
 
 @dataclass
 class Event:
@@ -91,11 +93,12 @@ class MalwareAnalyzer:
         strings = [s.decode("ascii", "replace")[:200] for s in ascii_strings[:100]]
         all_strings = b" ".join(ascii_strings).lower()
         findings = []
+        entropy_score = entropy(data)
         if path.suffix.lower() in SUSPICIOUS_EXTENSIONS: findings.append("suspicious_extension")
         if data[:2] == b"MZ": findings.append("pe_signature")
-        if entropy(data) >= 7.2: findings.append("high_entropy")
+        if entropy_score >= 7.2: findings.append("high_entropy")
         if any(x in all_strings for x in (b"powershell", b"wscript", b"cmd.exe", b"http://", b"https://")): findings.append("suspicious_string")
-        return {"path": str(path), "sha256": sha256_bytes(data), "size": len(data), "entropy": round(entropy(data), 3),
+        return {"path": str(path), "sha256": sha256_bytes(data), "size": len(data), "entropy": round(entropy_score, 3),
                 "is_pe": data[:2] == b"MZ", "strings": strings, "findings": sorted(set(findings)),
                 "verdict": "suspicious" if findings else "no_static_indicators", "sandbox": {"executed": False, "reason": "static-only safe mode"}}
 
