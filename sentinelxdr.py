@@ -39,7 +39,21 @@ class Event:
 
     def __post_init__(self):
         self.timestamp = self.timestamp or now()
-        self.event_id = self.event_id or sha256_bytes(f"{self.timestamp}:{self.event_type}:{self.entity}".encode())[:16]
+        if not self.event_id:
+            identity = json.dumps(
+                {
+                    "timestamp": self.timestamp,
+                    "event_type": self.event_type,
+                    "severity": self.severity,
+                    "source": self.source,
+                    "entity": self.entity,
+                    "fields": self.fields,
+                },
+                sort_keys=True,
+                separators=(",", ":"),
+                default=str,
+            )
+            self.event_id = sha256_bytes(identity.encode())[:16]
 
     def to_dict(self): return asdict(self)
 
