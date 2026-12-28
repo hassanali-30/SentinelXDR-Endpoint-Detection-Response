@@ -2,6 +2,8 @@
 """SentinelXDR: defensive endpoint telemetry, detection, triage, response and cases."""
 from __future__ import annotations
 import argparse, hashlib, json, math, os, re, sqlite3, sys
+from collections import Counter
+from fnmatch import fnmatchcase
 from dataclasses import dataclass, asdict
 from email import policy
 from email.parser import BytesParser
@@ -21,8 +23,9 @@ def sha256_bytes(data: bytes) -> str:
 
 def entropy(data: bytes) -> float:
     if not data: return 0.0
-    counts = [data.count(bytes([i])) for i in range(256)]
-    return -sum((n / len(data)) * math.log2(n / len(data)) for n in counts if n)
+    counts = Counter(data).values()
+    length = len(data)
+    return -sum((n / length) * math.log2(n / length) for n in counts)
 
 @dataclass
 class Event:
@@ -36,7 +39,21 @@ class Event:
 
     def __post_init__(self):
         self.timestamp = self.timestamp or now()
-        self.event_id = self.event_id or sha256_bytes(f"{self.timestamp}:{self.event_type}:{self.entity}".encode())[:16]
+        if not self.event_id:
+            identity = json.dumps(
+                {
+                    "timestamp": self.timestamp,
+                    "event_type": self.event_type,
+                    "severity": self.severity,
+                    "source": self.source,
+                    "entity": self.entity,
+                    "fields": self.fields,
+                },
+                sort_keys=True,
+                separators=(",", ":"),
+                default=str,
+            )
+            self.event_id = sha256_bytes(identity.encode())[:16]
 
     def to_dict(self): return asdict(self)
 
@@ -59,6 +76,12 @@ class FileIntegrityMonitor:
 class SigmaEngine:
     def __init__(self, rules: list[dict[str, Any]]): self.rules = rules
 
+    @staticmethod
+    def _matches(actual: Any, expected: Any) -> bool:
+        if isinstance(expected, str) and ("*" in expected or "?" in expected):
+            return actual is not None and fnmatchcase(str(actual).casefold(), expected.casefold())
+        return actual == expected
+
     def match(self, event: Event) -> list[dict[str, Any]]:
         alerts = []
         for rule in self.rules:
@@ -66,9 +89,10 @@ class SigmaEngine:
             ok = True
             for field, expected in detection.items():
                 actual = getattr(event, field, event.fields.get(field))
-                if isinstance(expected, list): ok = actual in expected
-                elif isinstance(expected, str) and expected.startswith("*") and expected.endswith("*"): ok = expected.strip("*").lower() in str(actual).lower()
-                else: ok = actual == expected
+                if isinstance(expected, list):
+                    ok = any(self._matches(actual, value) for value in expected)
+                else:
+                    ok = self._matches(actual, expected)
                 if not ok: break
             if ok:
                 alerts.append({"rule_id": rule["id"], "title": rule["title"], "level": rule.get("level", "medium"),
@@ -83,11 +107,12 @@ class MalwareAnalyzer:
         strings = [s.decode("ascii", "replace")[:200] for s in ascii_strings[:100]]
         all_strings = b" ".join(ascii_strings).lower()
         findings = []
+        entropy_score = entropy(data)
         if path.suffix.lower() in SUSPICIOUS_EXTENSIONS: findings.append("suspicious_extension")
         if data[:2] == b"MZ": findings.append("pe_signature")
-        if entropy(data) >= 7.2: findings.append("high_entropy")
+        if entropy_score >= 7.2: findings.append("high_entropy")
         if any(x in all_strings for x in (b"powershell", b"wscript", b"cmd.exe", b"http://", b"https://")): findings.append("suspicious_string")
-        return {"path": str(path), "sha256": sha256_bytes(data), "size": len(data), "entropy": round(entropy(data), 3),
+        return {"path": str(path), "sha256": sha256_bytes(data), "size": len(data), "entropy": round(entropy_score, 3),
                 "is_pe": data[:2] == b"MZ", "strings": strings, "findings": sorted(set(findings)),
                 "verdict": "suspicious" if findings else "no_static_indicators", "sandbox": {"executed": False, "reason": "static-only safe mode"}}
 
