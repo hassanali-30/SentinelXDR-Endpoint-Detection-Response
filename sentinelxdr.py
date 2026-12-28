@@ -2,6 +2,7 @@
 """SentinelXDR: defensive endpoint telemetry, detection, triage, response and cases."""
 from __future__ import annotations
 import argparse, hashlib, json, math, os, re, sqlite3, sys
+from fnmatch import fnmatchcase
 from dataclasses import dataclass, asdict
 from email import policy
 from email.parser import BytesParser
@@ -59,6 +60,12 @@ class FileIntegrityMonitor:
 class SigmaEngine:
     def __init__(self, rules: list[dict[str, Any]]): self.rules = rules
 
+    @staticmethod
+    def _matches(actual: Any, expected: Any) -> bool:
+        if isinstance(expected, str) and ("*" in expected or "?" in expected):
+            return actual is not None and fnmatchcase(str(actual).casefold(), expected.casefold())
+        return actual == expected
+
     def match(self, event: Event) -> list[dict[str, Any]]:
         alerts = []
         for rule in self.rules:
@@ -66,9 +73,10 @@ class SigmaEngine:
             ok = True
             for field, expected in detection.items():
                 actual = getattr(event, field, event.fields.get(field))
-                if isinstance(expected, list): ok = actual in expected
-                elif isinstance(expected, str) and expected.startswith("*") and expected.endswith("*"): ok = expected.strip("*").lower() in str(actual).lower()
-                else: ok = actual == expected
+                if isinstance(expected, list):
+                    ok = any(self._matches(actual, value) for value in expected)
+                else:
+                    ok = self._matches(actual, expected)
                 if not ok: break
             if ok:
                 alerts.append({"rule_id": rule["id"], "title": rule["title"], "level": rule.get("level", "medium"),
