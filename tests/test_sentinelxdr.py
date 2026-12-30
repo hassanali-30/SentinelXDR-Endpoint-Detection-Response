@@ -94,3 +94,49 @@ def test_phishing_triage_accepts_same_mailbox_with_display_names(tmp_path):
     )
     result = PhishingTriage().analyze(path)
     assert "reply_to_mismatch" not in result["reasons"]
+
+
+def test_phishing_triage_scans_both_alternative_bodies(tmp_path):
+    from email.message import EmailMessage
+    mail = EmailMessage()
+    mail["From"] = "sender@example.test"
+    mail["Subject"] = "Alternative bodies"
+    mail.set_content("Read https://example.test/info")
+    mail.add_alternative('<a href="https://example.test/info">Info</a><a href="https://example.test/verify">Verify</a>', subtype="html")
+    path = tmp_path / "alternatives.eml"
+    path.write_bytes(mail.as_bytes())
+    result = PhishingTriage().analyze(path)
+    assert result["urls"] == ["https://example.test/info", "https://example.test/verify"]
+    assert "credential_or_urgency_link" in result["reasons"]
+    assert "many_links" not in result["reasons"]
+
+
+def test_phishing_triage_checks_nested_attachment_without_reading_as_body(tmp_path):
+    from email.message import EmailMessage
+    mail = EmailMessage()
+    mail["From"] = "sender@example.test"
+    mail["Subject"] = "Nested document"
+    mail.make_mixed()
+    nested = EmailMessage()
+    nested.set_content("Routine note.")
+    nested.add_attachment(b"fixture only https://example.test/login", maintype="application", subtype="octet-stream", filename="document.EXE")
+    mail.attach(nested)
+    path = tmp_path / "nested.eml"
+    path.write_bytes(mail.as_bytes())
+    result = PhishingTriage().analyze(path)
+    assert result["attachments"][0]["extension"] == ".exe"
+    assert "risky_attachment" in result["reasons"]
+    assert not result["urls"]
+
+
+def test_phishing_triage_ignores_links_in_text_attachment(tmp_path):
+    from email.message import EmailMessage
+    mail = EmailMessage()
+    mail["From"] = "sender@example.test"
+    mail.set_content("Routine note.")
+    mail.add_attachment("https://example.test/password", filename="note.txt")
+    path = tmp_path / "text-attachment.eml"
+    path.write_bytes(mail.as_bytes())
+    result = PhishingTriage().analyze(path)
+    assert result["attachments"][0]["filename"] == "note.txt"
+    assert not result["urls"]
