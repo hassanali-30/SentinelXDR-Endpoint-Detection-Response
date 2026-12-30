@@ -6,6 +6,7 @@ from dataclasses import dataclass, asdict
 from email import policy
 from email.parser import BytesParser
 from email.utils import parseaddr
+from html import unescape
 from pathlib import Path
 from typing import Any
 
@@ -95,11 +96,36 @@ class PhishingTriage:
     def analyze(self, path: str | Path) -> dict[str, Any]:
         raw = Path(path).read_bytes()
         message = BytesParser(policy=policy.default).parsebytes(raw)
-        urls = URL_RE.findall(message.get_body(preferencelist=("plain", "html")).get_content() if message.get_body() else raw.decode("utf-8", "replace"))
-        attachments = []
-        for part in message.iter_attachments():
-            filename = part.get_filename() or "unnamed"
-            attachments.append({"filename": filename, "size": len(part.get_payload(decode=True) or b""), "extension": Path(filename).suffix.lower()})
+        urls, attachments = [], []
+
+        def visit(part):
+            filename = part.get_filename()
+            disposition = part.get_content_disposition()
+            # Treat named or explicitly attached MIME parts as attachments, not
+            # as message bodies. Do not recurse into attached messages.
+            if filename or disposition == "attachment" or part.get_content_type() == "message/rfc822":
+                name = filename or "unnamed"
+                payload = part.get_payload(decode=True)
+                size = len(payload) if payload is not None else len(part.as_bytes())
+                attachments.append({"filename": name, "size": size, "extension": Path(name).suffix.lower()})
+                return
+            if part.is_multipart():
+                for child in part.iter_parts():
+                    visit(child)
+                return
+            if part.get_content_type() not in {"text/plain", "text/html"}:
+                return
+            try:
+                body = part.get_content()
+            except (LookupError, UnicodeError):
+                body = (part.get_payload(decode=True) or b"").decode("utf-8", "replace")
+            if isinstance(body, str):
+                urls.extend(URL_RE.findall(unescape(body) if part.get_content_type() == "text/html" else body))
+
+        visit(message)
+        # Alternative plain/HTML renderings often contain the same links.
+        # Count distinct links; never dereference or fetch them.
+        urls = list(dict.fromkeys(urls))
         risk, reasons = 0, []
         sender = str(message.get("From", ""))
         reply_to = str(message.get("Reply-To", ""))
