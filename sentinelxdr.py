@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """SentinelXDR: defensive endpoint telemetry, detection, triage, response and cases."""
 from __future__ import annotations
-import argparse, hashlib, json, math, os, re, sqlite3, sys
+import argparse, hashlib, json, math, os, re, sqlite3, stat, sys
 from dataclasses import dataclass, asdict
 from email import policy
 from email.parser import BytesParser
@@ -76,9 +76,26 @@ class SigmaEngine:
         return alerts
 
 class MalwareAnalyzer:
+    MAX_SAMPLE_BYTES = 16 * 1024 * 1024
+
     def analyze(self, path: str | Path) -> dict[str, Any]:
         path = Path(path)
-        data = path.read_bytes()
+        # Open in nonblocking mode where available so a FIFO cannot stall the scanner.
+        # Validate the opened descriptor, then bound the read even if the file grows.
+        flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0)
+        fd = os.open(path, flags)
+        try:
+            info = os.fstat(fd)
+            if not stat.S_ISREG(info.st_mode):
+                raise ValueError("malware sample must be a regular file")
+            if info.st_size > self.MAX_SAMPLE_BYTES:
+                raise ValueError(f"malware sample exceeds {self.MAX_SAMPLE_BYTES} byte limit")
+            with os.fdopen(fd, "rb", closefd=False) as sample:
+                data = sample.read(self.MAX_SAMPLE_BYTES + 1)
+            if len(data) > self.MAX_SAMPLE_BYTES:
+                raise ValueError(f"malware sample exceeds {self.MAX_SAMPLE_BYTES} byte limit")
+        finally:
+            os.close(fd)
         ascii_strings = re.findall(rb"[ -~]{6,}", data)
         strings = [s.decode("ascii", "replace")[:200] for s in ascii_strings[:100]]
         all_strings = b" ".join(ascii_strings).lower()

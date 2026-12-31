@@ -94,3 +94,32 @@ def test_phishing_triage_accepts_same_mailbox_with_display_names(tmp_path):
     )
     result = PhishingTriage().analyze(path)
     assert "reply_to_mismatch" not in result["reasons"]
+
+
+def test_malware_rejects_oversized_sample(tmp_path):
+    analyzer = MalwareAnalyzer()
+    analyzer.MAX_SAMPLE_BYTES = 32
+    path = tmp_path / "sample.bin"
+    path.write_bytes(b"A" * 33)
+    try:
+        analyzer.analyze(path)
+    except ValueError as error:
+        assert "32 byte limit" in str(error)
+    else:
+        raise AssertionError("oversized sample was analyzed")
+    path.write_bytes(b"A" * 32)
+    assert analyzer.analyze(path)["size"] == 32
+
+
+def test_malware_rejects_fifo_without_blocking(tmp_path):
+    import os
+    if not hasattr(os, "mkfifo") or not hasattr(os, "O_NONBLOCK"):
+        return
+    path = tmp_path / "sample.fifo"
+    os.mkfifo(path)
+    try:
+        MalwareAnalyzer().analyze(path)
+    except ValueError as error:
+        assert "regular file" in str(error)
+    else:
+        raise AssertionError("FIFO was analyzed")
