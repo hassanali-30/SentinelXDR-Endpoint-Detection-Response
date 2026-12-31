@@ -94,3 +94,64 @@ def test_phishing_triage_accepts_same_mailbox_with_display_names(tmp_path):
     )
     result = PhishingTriage().analyze(path)
     assert "reply_to_mismatch" not in result["reasons"]
+
+
+def test_case_timeline_sorts_timezone_offsets_without_modifying_evidence(tmp_path):
+    c = CaseManager(tmp_path / "case.db")
+    try:
+        c.create("C1", "time zones")
+        late = Event("late", "low", "test", "x", {}, "2026-01-01T01:00:00-05:00")
+        early = Event("early", "low", "test", "x", {}, "2026-01-01T07:00:00+05:00")
+        c.add("C1", late, "late")
+        c.add("C1", early, "early")
+        timeline = c.timeline("C1")
+        assert [item["summary"] for item in timeline] == ["early", "late"]
+        assert timeline[0]["timestamp"] == early.timestamp
+        assert timeline[0]["data"]["timestamp"] == early.timestamp
+    finally:
+        c.close()
+
+
+def test_case_rejects_orphaned_timeline_events(tmp_path):
+    c = CaseManager(tmp_path / "case.db")
+    try:
+        event = Event("alert", "high", "test", "x", {})
+        try:
+            c.add("missing-case", event, "orphan")
+        except ValueError as error:
+            assert str(error) == "case does not exist"
+        else:
+            raise AssertionError("orphaned event was accepted")
+        assert c.timeline("missing-case") == []
+    finally:
+        c.close()
+
+
+def test_case_rejects_ambiguous_timestamps(tmp_path):
+    c = CaseManager(tmp_path / "case.db")
+    try:
+        c.create("C1", "timestamp validation")
+        for timestamp in ("not-a-date", "2026-01-01T12:00:00"):
+            event = Event("alert", "high", "test", "x", {}, timestamp)
+            try:
+                c.add("C1", event, "invalid")
+            except ValueError as error:
+                assert "timezone-aware" in str(error)
+            else:
+                raise AssertionError("ambiguous timestamp accepted")
+        assert c.timeline("C1") == []
+    finally:
+        c.close()
+
+
+def test_case_preserves_legacy_invalid_timestamp_at_end(tmp_path):
+    c = CaseManager(tmp_path / "case.db")
+    try:
+        c.create("C1", "legacy")
+        c.db.execute("insert into timeline values(?,?,?,?,?)",
+                     ("C1", "unknown", "legacy", "old malformed evidence", "{}"))
+        c.db.commit()
+        c.add("C1", Event("alert", "high", "test", "x", {}, "2026-01-01T00:00:00Z"), "valid evidence")
+        assert [r["summary"] for r in c.timeline("C1")] == ["valid evidence", "old malformed evidence"]
+    finally:
+        c.close()

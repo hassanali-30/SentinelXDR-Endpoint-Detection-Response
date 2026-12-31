@@ -3,6 +3,7 @@
 from __future__ import annotations
 import argparse, hashlib, json, math, os, re, sqlite3, sys
 from dataclasses import dataclass, asdict
+from datetime import datetime, timezone
 from email import policy
 from email.parser import BytesParser
 from email.utils import parseaddr
@@ -13,8 +14,20 @@ URL_RE = re.compile(r"https?://[^\s<>()\"']+", re.I)
 SUSPICIOUS_EXTENSIONS = {".exe", ".scr", ".js", ".vbs", ".ps1", ".hta", ".iso", ".lnk", ".docm", ".xlsm"}
 
 def now() -> str:
-    from datetime import datetime, timezone
     return datetime.now(timezone.utc).isoformat()
+
+def _event_instant(timestamp: str) -> datetime:
+    """Parse an ISO-8601 timestamp with an explicit offset for UTC comparison."""
+    if not isinstance(timestamp, str):
+        raise ValueError("event timestamp must be a timezone-aware ISO-8601 string")
+    value = timestamp[:-1] + "+00:00" if timestamp.endswith("Z") else timestamp
+    try:
+        instant = datetime.fromisoformat(value)
+        if instant.tzinfo is None or instant.utcoffset() is None:
+            raise ValueError("missing timezone")
+        return instant.astimezone(timezone.utc)
+    except (ValueError, OverflowError) as error:
+        raise ValueError("event timestamp must be a timezone-aware ISO-8601 string") from error
 
 def sha256_bytes(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
@@ -135,9 +148,29 @@ class CaseManager:
     def create(self, case_id: str, title: str) -> None:
         self.db.execute("insert or ignore into cases values(?,?,?,?)", (case_id, title, "open", now())); self.db.commit()
     def add(self, case_id: str, event: Event, summary: str) -> None:
-        self.db.execute("insert into timeline values(?,?,?,?,?)", (case_id, event.timestamp, event.event_type, summary, json.dumps(event.to_dict(), sort_keys=True))); self.db.commit()
+        _event_instant(event.timestamp)
+        # Keep the original evidence timestamp but reject orphaned events atomically.
+        with self.db:
+            cursor = self.db.execute(
+                "insert into timeline(case_id,timestamp,kind,summary,data_json) "
+                "select ?,?,?,?,? where exists (select 1 from cases where case_id=?)",
+                (case_id, event.timestamp, event.event_type, summary,
+                 json.dumps(event.to_dict(), sort_keys=True), case_id),
+            )
+            if cursor.rowcount != 1:
+                raise ValueError("case does not exist")
     def timeline(self, case_id: str) -> list[dict[str, Any]]:
-        rows = self.db.execute("select timestamp,kind,summary,data_json from timeline where case_id=? order by timestamp", (case_id,)).fetchall()
+        rows = self.db.execute("select timestamp,kind,summary,data_json from timeline where case_id=? order by rowid", (case_id,)).fetchall()
+
+        def chronological(row):
+            try:
+                return False, _event_instant(row[0])
+            except ValueError:
+                # Preserve older malformed evidence instead of inventing a time.
+                return True, datetime.max.replace(tzinfo=timezone.utc)
+
+        # Python's stable sort preserves row order for equal UTC instants.
+        rows.sort(key=chronological)
         return [{"timestamp": r[0], "kind": r[1], "summary": r[2], "data": json.loads(r[3])} for r in rows]
     def close(self): self.db.close()
 
