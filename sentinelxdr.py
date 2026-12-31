@@ -119,7 +119,14 @@ class SOARQueue:
         self.db.execute("create table if not exists actions (id integer primary key, event_id text, action text, target text, status text, created_at text)")
         self.db.commit()
     def queue(self, event: Event, action: str, target: str, approved: bool = False) -> dict[str, Any]:
-        if action not in self.ALLOWED: raise ValueError("action is not allowlisted")
+        if not isinstance(action, str) or action not in self.ALLOWED:
+            raise ValueError("action is not allowlisted")
+        if type(approved) is not bool:
+            raise ValueError("approved must be a boolean")
+        if not isinstance(target, str) or not target.strip():
+            raise ValueError("target must be a non-empty string")
+        if not isinstance(event.event_id, str) or not event.event_id.strip():
+            raise ValueError("event_id must be a non-empty string")
         status = "simulated" if not approved else "queued"
         self.db.execute("insert into actions(event_id,action,target,status,created_at) values(?,?,?,?,?)", (event.event_id, action, target, status, now()))
         self.db.commit()
