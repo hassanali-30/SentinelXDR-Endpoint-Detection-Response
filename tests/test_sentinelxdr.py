@@ -94,3 +94,43 @@ def test_phishing_triage_accepts_same_mailbox_with_display_names(tmp_path):
     )
     result = PhishingTriage().analyze(path)
     assert "reply_to_mismatch" not in result["reasons"]
+
+
+def test_soar_requires_explicit_boolean_approval(tmp_path):
+    q = SOARQueue(tmp_path / "actions.db")
+    event = Event("malware_alert", "high", "edr", "host", {})
+    try:
+        for value in ("false", "true", 0, 1, None, []):
+            try:
+                q.queue(event, "isolate_host", "host", approved=value)
+            except ValueError:
+                pass
+            else:
+                raise AssertionError("non-boolean approval accepted")
+        assert q.db.execute("select count(*) from actions").fetchone()[0] == 0
+        assert q.queue(event, "isolate_host", "host", approved=False)["status"] == "simulated"
+        assert q.queue(event, "isolate_host", "host", approved=True)["status"] == "queued"
+    finally:
+        q.close()
+
+
+def test_soar_rejects_missing_audit_context(tmp_path):
+    q = SOARQueue(tmp_path / "actions.db")
+    event = Event("malware_alert", "high", "edr", "host", {})
+    try:
+        for action, target, event_id in (
+            ("block_ip", " ", event.event_id),
+            ("block_ip", None, event.event_id),
+            ("block_ip", "192.0.2.1", " "),
+            ("unknown", "host", event.event_id),
+        ):
+            event.event_id = event_id
+            try:
+                q.queue(event, action, target, approved=True)
+            except ValueError:
+                pass
+            else:
+                raise AssertionError("invalid action context accepted")
+        assert q.db.execute("select count(*) from actions").fetchone()[0] == 0
+    finally:
+        q.close()
