@@ -141,8 +141,32 @@ class CaseManager:
         return [{"timestamp": r[0], "kind": r[1], "summary": r[2], "data": json.loads(r[3])} for r in rows]
     def close(self): self.db.close()
 
+MAX_EVENT_FILE_BYTES = 16 * 1024 * 1024
+
+
 def load_events(path: str) -> list[Event]:
-    return [Event(**item) for item in json.loads(Path(path).read_text(encoding="utf-8"))]
+    with Path(path).open("rb") as stream:
+        raw = stream.read(MAX_EVENT_FILE_BYTES + 1)
+    if len(raw) > MAX_EVENT_FILE_BYTES:
+        raise ValueError("Event file exceeds the 16 MiB input limit")
+    try:
+        items = json.loads(raw.decode("utf-8"))
+    except (UnicodeError, ValueError, RecursionError) as error:
+        raise ValueError("Event file must contain valid UTF-8 JSON") from error
+    if not isinstance(items, list):
+        raise ValueError("Event file must contain a JSON array")
+    required = {"event_type", "severity", "source", "entity", "fields"}
+    optional = {"timestamp", "event_id"}
+    events = []
+    for number, item in enumerate(items, 1):
+        if not isinstance(item, dict) or not required <= item.keys() or item.keys() - required - optional:
+            raise ValueError(f"Event {number}: missing or unexpected fields")
+        if any(not isinstance(item[key], str) or not item[key].strip() for key in required - {"fields"}):
+            raise ValueError(f"Event {number}: event metadata must be non-empty strings")
+        if not isinstance(item["fields"], dict) or any(not isinstance(item[key], str) for key in optional & item.keys()):
+            raise ValueError(f"Event {number}: invalid fields, timestamp or event_id type")
+        events.append(Event(**item))
+    return events
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="SentinelXDR defensive lab platform")
@@ -155,7 +179,11 @@ def main() -> int:
     args = parser.parse_args()
     if args.command == "detect":
         engine = SigmaEngine(json.loads(Path(args.rules).read_text()))
-        print(json.dumps([{"event": e.to_dict(), "alerts": engine.match(e)} for e in load_events(args.events)], indent=2))
+        try:
+            events = load_events(args.events)
+        except (OSError, ValueError) as error:
+            parser.error(str(error))
+        print(json.dumps([{"event": e.to_dict(), "alerts": engine.match(e)} for e in events], indent=2))
     elif args.command == "malware": print(json.dumps(MalwareAnalyzer().analyze(args.path), indent=2))
     elif args.command == "phishing": print(json.dumps(PhishingTriage().analyze(args.path), indent=2))
     elif args.command == "fim": print(json.dumps(FileIntegrityMonitor().snapshot(args.root), indent=2))
